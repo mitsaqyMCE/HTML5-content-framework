@@ -1,12 +1,12 @@
-# Separation Techniques Pt2 — Lab Spill Alert
+# HTML5 Content Framework
 
-An interactive science activity drawn on an HTML canvas. Learners look at lab spills, check what each substance is like, and pick the right separation techniques (filtration, evaporation, magnetic separation, and so on) before time runs out.
+A framework for interactive HTML5 content rendered on a canvas, with optional native HTML overlays.
 
-Most of the game is drawn on the canvas. Some text, buttons, and panels can opt in to **native HTML overlays**, so learners can select and copy text, use the keyboard, and screen readers can read the content.
+The included example is Lab Spill Alert, a science activity where learners choose separation techniques to clean up lab spills. Most of the activity is drawn on the canvas; text, buttons, and panels can opt in to **native HTML overlays**, so learners can select and copy text, use the keyboard, and screen readers can read the content.
 
 ## Features
 
-- Canvas game rendered at 1920 × 1080 and scaled to fit the window.
+- Example activity rendered at 1920 × 1080 and scaled to fit the window.
 - Opt-in HTML overlays (`renderMode: "html"`):
   - Text you can select and copy.
   - Native `<button>` elements that work with Tab, Shift+Tab, Enter, and Space.
