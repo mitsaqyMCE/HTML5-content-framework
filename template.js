@@ -457,7 +457,7 @@ function createSubstanceButtons(substances, beakerX, beakerY, onComplete=null) {
     substanceConnectors = [];
     
     const btnTemplate = gCustom.substanceButton;
-    const spacing = 3;
+    const spacing = 6;
     const offsetX = beakerX - btnTemplate.w - 80; // Position to the left of beaker
     const beakerHeight = 220; // Height of beaker image
     const totalButtons = substances.length;
@@ -644,26 +644,31 @@ function playFailureHintVideo() {
     }
 
     failureHintVideo = {video: mediaPath, x: 0, y: 0, w: 1920, h: 1080, autoplay: true};
-    failureHintVideo.onClick = () => {
-        const videoElement = fx.videos[mediaPath];
-        if (videoElement && !videoElement.paused) videoElement.currentTime = videoElement.duration - 0.1;
-    };
-    fx.addToRenderQ(failureHintVideo);
+    const hint = failureHintVideo;
+    fx.addToRenderQ(hint);
 
     const videoElement = fx.videos[mediaPath];
     if (!videoElement) {
+        console.error("Unable to load hint video:", mediaPath);
+        fx.remFromRenderQ(hint);
         failureHintVideo = null;
         restoreSeparationUI();
         return;
     }
 
-    videoElement.currentTime = 0;
-    videoElement.play();
-    videoElement.addEventListener('ended', () => {
-        fx.remFromRenderQ(failureHintVideo);
+    const finishHint = () => {
+        if (failureHintVideo !== hint) return;
+        hint.autoplay = false;
+        videoElement.removeEventListener('ended', finishHint);
+        videoElement.pause();
+        fx.remFromRenderQ(hint);
         failureHintVideo = null;
         restoreSeparationUI();
-    }, { once: true });
+    };
+    hint.onClick = finishHint;
+    videoElement.addEventListener('ended', finishHint, { once: true });
+    videoElement.currentTime = 0;
+    videoElement.play().catch(error => console.error("Unable to play hint video:", error));
 }//endfunction
 
 function playSuccessfulProcessVideo() {
@@ -674,35 +679,50 @@ function playSuccessfulProcessVideo() {
         return;
     }
 
+    const successPanel = gScene.get("successPanel");
+    // HTML overlays render above the canvas process image/video, so hide the
+    // visible result overlays now and restore them when the process view closes.
+    const successOverlays = ["successTitle", "successMessage", "pbReturn", "pbViewProcess"]
+        .map(name => gScene.get(name)).filter(item => item && item.renderMode === "html" && item.visible);
+    successOverlays.forEach(item => item.visible = false);
+    const restoreSuccessOverlays = () => {
+        if (successPanel && successPanel.visible) successOverlays.forEach(item => item.visible = true);
+    };
+
     if (isImageMediaPath(mediaPath)) {
-        showSequencePlaceholderImage(mediaPath);
+        showSequencePlaceholderImage(mediaPath, restoreSuccessOverlays);
         return;
     }
 
     //hideSceneItems(["successPanel", "successTitle", "successMessage", "pbReturn", "pbViewProcess"]);
     processVideo = {video: mediaPath, x: 0, y: 0, w: 1920, h: 1080, autoplay: true};
-    processVideo.onClick = () => {
-        const videoElement = fx.videos[mediaPath];
-        if (videoElement && !videoElement.paused) videoElement.currentTime = videoElement.duration - 0.1;
-    };
-    fx.addToRenderQ(processVideo);
+    const process = processVideo;
+    fx.addToRenderQ(process);
 
     const videoElement = fx.videos[mediaPath];
     if (!videoElement) {
+        console.error("Unable to load process video:", mediaPath);
+        fx.remFromRenderQ(process);
         processVideo = null;
+        restoreSuccessOverlays();
         //showSceneItems(["successPanel", "successTitle", "successMessage", "pbReturn", "pbViewProcess"]);
         return;
     }
 
-    videoElement.currentTime = 0;
-    videoElement.play().catch(error => {
-        console.error("Unable to play process video:", error);
-    });
-    videoElement.addEventListener('ended', () => {
-        fx.remFromRenderQ(processVideo);
+    const finishProcess = () => {
+        if (processVideo !== process) return;
+        process.autoplay = false;
+        videoElement.removeEventListener('ended', finishProcess);
+        videoElement.pause();
+        fx.remFromRenderQ(process);
         processVideo = null;
+        restoreSuccessOverlays();
         //showSceneItems(["successPanel", "successTitle", "successMessage", "pbReturn", "pbViewProcess"]);
-    }, { once: true });
+    };
+    process.onClick = finishProcess;
+    videoElement.addEventListener('ended', finishProcess, { once: true });
+    videoElement.currentTime = 0;
+    videoElement.play().catch(error => console.error("Unable to play process video:", error));
 }//endfunction
 
 /**
@@ -836,11 +856,27 @@ function shakeFirstEmptyStep() {
 }//endfunction
 
 /**
+ * Remove a drop card together with its HTML label/icon overlays and end any
+ * drag pass-through state, so no stale DOM is left after a reset.
+ */
+function removeDropArea(area) {
+    fx.remFromRenderQ(area);
+    if (area.overlayLabel) fx.remFromRenderQ(area.overlayLabel);
+    if (area.overlayIcon) fx.remFromRenderQ(area.overlayIcon);
+    setTechniqueDragging(false);
+}//endfunction
+
+function setTechniqueDragging(dragging) {
+    document.body.classList.toggle('dragging-technique', dragging);
+    setupInstance.htmlOverlay.container.classList.toggle('input-suspended', dragging);
+}//endfunction
+
+/**
  * Create drop areas and arrows for the separation steps
  */
 function createDropAreas(spillId) {
     // Clear existing drop areas and arrows
-    dropAreas.forEach(area => fx.remFromRenderQ(area));
+    dropAreas.forEach(removeDropArea);
     arrows.forEach(arrow => fx.remFromRenderQ(arrow));
     dropAreas = [];
     arrows = [];
@@ -880,8 +916,10 @@ function createDropAreas(spillId) {
     // Calculate total group width
     const totalGroupWidth = (dropWidth * G.length) + (arrowWidth * (G.length - 1)) + (spacing * (G.length - 1));
     
-    // Calculate centered position for the group
-    const groupOffsetX = stepsPanel.x + (stepsPanel.w - totalGroupWidth) / 2;
+    // Leave room for the instructions and substance labels on the left, and Apply on the right.
+    const beakerMinX = stepsPanel.x + 300 + gCustom.substanceButton.w + 80;
+    const groupRight = gScene.get("pbApply").x - 20;
+    const groupOffsetX = beakerMinX + (groupRight - beakerMinX - totalGroupWidth) / 2;
     const groupOffsetY = stepsPanel.y + (stepsPanel.h - dropHeight) / 2;
     
     var currentX = 0;
@@ -895,9 +933,23 @@ function createDropAreas(spillId) {
             moveBeakerAssemblyToStepsPanel(itm.x, itm.y, itm.w, itm.h);
         } else {
             if (itm.text) itm.text += ` ${i}`;
+            itm.overlayLabel = {
+                name: `dropAreaLabel${i}`, className: 'drop-area-label', renderMode: 'html',
+                text: itm.text, x: itm.x + itm.w / 2, y: itm.y + itm.h * 0.72,
+                fontStyle: itm.fontStyle
+            };
+            if (gCustom.dropAreaIcon) {
+                itm.overlayIcon = {
+                    ...gCustom.dropAreaIcon, name: `dropAreaIcon${i}`, className: 'drop-area-icon',
+                    renderMode: 'html', ariaHidden: true, pointerEvents: false
+                };
+            }
+            delete itm.text;
             itm.path2D = createRoundedRectPath(itm.x, itm.y, itm.w, itm.h, itm.cornerRadius || 15);
             itm.occupant = null;
             fx.addToRenderQ(itm, "", dropAreaIdx);
+            if (itm.overlayIcon) fx.addToRenderQ(itm.overlayIcon);
+            fx.addToRenderQ(itm.overlayLabel);
         }
         
         currentX += dropWidth;
@@ -979,6 +1031,10 @@ function setupDragAndDrop() {
             
             btn.onDown = (e) => {
                 if (isSeparationInstructionBlockingCardInput()) return;
+                setTechniqueDragging(true);
+                window.addEventListener(e.type === 'touchstart' ? 'touchend' : 'mouseup', () => {
+                    setTechniqueDragging(false);
+                }, {once: true});
                 fx.addToRenderQ(btn); // Bring to front
                 if (!btn.oow) btn.oow = btn.w;
                 if (!btn.ooh) btn.ooh = btn.h;
@@ -999,6 +1055,7 @@ function setupDragAndDrop() {
             
             btn.onUp = (e) => {
                 if (!btn.isDragging) return;
+                setTechniqueDragging(false);
                 fx.stopDrag(btn);
                 // Check if dropped on a drop area
                 let droppedOnArea = null;
@@ -1200,10 +1257,11 @@ function cleanupDropAreas() {
     if (timer) timer.visible = false;
     
     // Remove drop areas and arrows
-    dropAreas.forEach(area => fx.remFromRenderQ(area));
+    dropAreas.forEach(removeDropArea);
     arrows.forEach(arrow => fx.remFromRenderQ(arrow));
     dropAreas = [];
     arrows = [];
+    setTechniqueDragging(false);
     
     // Reset technique buttons
     const techniqueButtons = ["btnDistillation", "btnEvaporation", "btnFiltration", "btnMagneticAttraction"];
@@ -1265,6 +1323,51 @@ function hideSceneItems(items) {
 }//endfunction
 
 /**
+ * End the intro video (natural end, video click or the HTML "Skip intro" button)
+ * and show the learning objectives. Guarded so it runs once per intro.
+ */
+function finishIntroVideo() {
+    const intro = gScene.get("introVideo");
+    if (!intro || !fx.isInRenderQ(intro)) return;
+
+    intro.autoplay = false;
+    const video = fx.videos[intro.video];
+    if (video) {
+        video.removeEventListener('ended', finishIntroVideo);
+        video.pause();
+    }
+    fx.remFromRenderQ(intro);
+    const skipIntro = gScene.get("pbSkipIntro");
+    if (skipIntro) skipIntro.visible = false;
+    showLearningObjectivesPanel(true);
+}//endfunction
+
+/**
+ * End the completion video (natural end or skip click) and reveal Replay/Summary.
+ * Guarded by `autoplay` so the ended event and a skip never run it twice.
+ */
+function finishCompleteVideo() {
+    const complete = gScene.get("completeVideo");
+    if (!complete || !complete.visible || !complete.autoplay) return;
+
+    complete.autoplay = false;
+    const video = fx.videos[complete.video];
+    if (video) {
+        video.removeEventListener('ended', finishCompleteVideo);
+        video.pause();
+        // Show the final frame when the server supports seeking; otherwise keep the current frame.
+        const seekable = video.seekable;
+        if (!video.ended && seekable.length && seekable.end(seekable.length - 1) >= video.duration - 0.1) {
+            video.currentTime = video.duration - 0.05;
+        }
+    }
+    const pbReplay = gScene.get("pbReplay");
+    if (pbReplay) pbReplay.visible = true;
+    const pbSummary = gScene.get("pbSummary");
+    if (pbSummary) pbSummary.visible = true;
+}//endfunction
+
+/**
  * Handle button clicks
  */
 function clickHandler(item) {
@@ -1276,40 +1379,31 @@ function clickHandler(item) {
             
             const introVideo = gScene.get("introVideo");
             if (introVideo && introVideo.video) {
+                const skipIntro = gScene.get("pbSkipIntro");
+                if (skipIntro) skipIntro.visible = true;
                 // Make introVideo clickable so user can skip it
                 introVideo.onClick = () => {
-                    item.visible = false; // Hide the video
                     clickHandler({name: "introVideo", video: introVideo.video});
-                }
+                };
                 
                 // Get the video element
                 introVideo.autoplay = true; // Set autoplay to true
                 const videoElement = fx.videos[introVideo.video];
                 if (videoElement) {
-                    videoElement.play();
-                    
-                    // Remove the video when it finishes playing
-                    videoElement.addEventListener('ended', () => {
-                        fx.remFromRenderQ(introVideo);
-                        console.log("Intro video finished and removed");
-                        
-                        // Show Learning Objectives Panel
-                        showLearningObjectivesPanel(true);
-                    }, { once: true });
+                    videoElement.addEventListener('ended', finishIntroVideo, { once: true });
+                    videoElement.play().catch(error => console.error("Unable to play intro video:", error));
                 }
             }
             break;
 
+        case "pbSkipIntro":
+            const intro = gScene.get("introVideo");
+            if (intro) clickHandler({name: "introVideo", video: intro.video});
+            break;
+
         case "introVideo":
             console.log("Intro video clicked - skipping to end");
-            // Skip the video to the end
-            if (item.video) {
-                const videoElement = fx.videos[item.video];
-                if (videoElement && !videoElement.paused) {
-                    // Set video to near the end to trigger the 'ended' event
-                    videoElement.currentTime = videoElement.duration - 0.1;
-                }
-            }
+            finishIntroVideo();
             break;
         
         case "pbBegin":
@@ -1342,6 +1436,18 @@ function clickHandler(item) {
                 hideSceneItems(["pbTechniquesInstructions"]);
             toggleInstructionsPanel(!instructionsPanelExpanded);
             break;
+
+        case "spill1Label":
+        case "spill2Label":
+        case "spill3Label": {
+            const spill = gScene.get(item.name.replace("Label", ""));
+            if (spill) {
+                if (spill.oow == null) spill.oow = spill.w;
+                if (spill.ooh == null) spill.ooh = spill.h;
+                clickHandler(spill);
+            }
+            break;
+        }
 
         case "spill1":
         case "spill2":
@@ -1470,7 +1576,7 @@ function clickHandler(item) {
                 hideSubstanceLabels();
                 
                 // Clean up stepsPanel contents (drop areas, arrows)
-                dropAreas.forEach(area => fx.remFromRenderQ(area));
+                dropAreas.forEach(removeDropArea);
                 arrows.forEach(arrow => fx.remFromRenderQ(arrow));
                 dropAreas = [];
                 arrows = [];
@@ -1510,14 +1616,7 @@ function clickHandler(item) {
     
         case "completeVideo":
             console.log("Complete video clicked - skipping to end");
-            // Skip the video to the end
-            if (item.video) {
-                const videoElement = fx.videos[item.video];
-                if (videoElement && !videoElement.paused) {
-                    // Set video to near the end to trigger the 'ended' event
-                    videoElement.currentTime = videoElement.duration - 0.1;
-                }
-            }
+            finishCompleteVideo();
             break;
 
         case "pbReturn":
@@ -1567,20 +1666,8 @@ function clickHandler(item) {
                 const videoElement = fx.videos[completeVideo.video];
                 if (videoElement) {
                     videoElement.currentTime = 0;
-                    videoElement.play().catch(error => {
-                        console.error("Unable to play complete video:", error);
-                    });
-                    
-                    // Show replay and summary buttons when video finishes
-                    videoElement.addEventListener('ended', () => {
-                        const pbReplay = gScene.get("pbReplay");
-                        if (pbReplay) pbReplay.visible = true;
-                        const pbSummary = gScene.get("pbSummary");
-                        if (pbSummary) pbSummary.visible = true;
-                        console.log("Complete video finished, showing replay and summary buttons");
-                        completeVideo.autoplay = false; // Stop autoplay for future plays
-                        //videoElement.pause();
-                    }, { once: true });
+                    videoElement.addEventListener('ended', finishCompleteVideo, { once: true });
+                    videoElement.play().catch(error => console.error("Unable to play complete video:", error));
                 }
             }
             break;
@@ -1768,10 +1855,95 @@ function clickHandler(item) {
     }
 }//endfunction
 
+/* --------------------------------------------------------------------------
+ * HTML overlay state sync (project layer, called every frame)
+ * --------------------------------------------------------------------------
+ * HTML overlays always sit above the canvas, so items that a canvas element
+ * covers (or that mirror a canvas element) are derived here from canvas
+ * state. These functions only write scene-item properties; HtmlOverlay.sync()
+ * applies them to the DOM with dirty-checking afterwards.
+ */
+
+// Items hidden while the canvas "techniques details" modal is open.
+const OVERLAY_ITEMS_COVERED_BY_DETAILS = ["pbInstructions", "substancePropertyTitle", "substancePropertyLine1", "substancePropertyLine2", "substancePropertyLine3", "substancePropertyLine4", "stepsPanelTitle", "stepsPanelInstruction1", "stepsPanelInstruction2", "stepsPanelInstruction3", "techniquesPanelTitle"];
+
+/** Spill name buttons follow their canvas beaker's visibility/alpha; completed spills are disabled. */
+function syncSpillLabels() {
+    ["spill1", "spill2", "spill3"].forEach(name => {
+        const spill = gScene.get(name);
+        const completed = gScene.get(name + "_success");
+        const label = gScene.get(name + "Label");
+        if (!spill || !completed || !label) return;
+        const isCompleted = completedSpills.has(name);
+        label.visible = spillSelectionActive && (isCompleted ? completed.visible : spill.visible);
+        label.disabled = isCompleted || selectionRevealActive;
+        label.alpha = isCompleted ? 1 : (spill.alpha == null ? 1 : spill.alpha);
+    });
+}//endfunction
+
+/** Atom/flask decorations are shown only together with their result panel. */
+function syncResultPanelDecorations() {
+    ["success", "failure"].forEach(name => {
+        const panel = gScene.get(name + "Panel");
+        ["Atom", "Flask"].forEach(suffix => {
+            const decoration = gScene.get(name + suffix);
+            if (decoration) decoration.visible = Boolean(panel && panel.visible);
+        });
+    });
+}//endfunction
+
+/** Hide HTML overlays that the canvas techniques-details modal would cover. */
+function syncDetailsCoveredOverlays(covered) {
+    instructionsPanelItems.concat(OVERLAY_ITEMS_COVERED_BY_DETAILS).forEach(name => {
+        const item = gScene.get(name);
+        if (item) item.overlayCovered = covered;
+    });
+    substanceButtons.forEach(button => button.overlayCovered = covered);
+}//endfunction
+
+/** Drop-card label/icon follow their card (including the reminder shake) and hide when occupied. */
+function syncDropAreaOverlays(covered) {
+    dropAreas.forEach(area => {
+        const label = area.overlayLabel;
+        if (!label) return;
+        const visual = stepReminderVisual && stepReminderVisual.reminderOwner === area ? stepReminderVisual : area;
+        label.x = visual.x + visual.w / 2;
+        label.y = visual.y + visual.h * 0.72;
+        label.rot = visual.rot;
+        label.rx = visual.rx;
+        label.ry = visual.ry;
+        label.visible = area.visible !== false && !area.occupant && !document.body.classList.contains('dragging-technique');
+        label.overlayCovered = covered;
+        const icon = area.overlayIcon;
+        if (icon) {
+            icon.w = gCustom.dropAreaIcon.w * visual.w / area.w;
+            icon.h = gCustom.dropAreaIcon.h * visual.h / area.h;
+            icon.x = visual.x + (visual.w - icon.w) / 2;
+            icon.y = visual.y + visual.h * 0.20;
+            icon.rot = visual.rot;
+            icon.rx = visual.rx;
+            icon.ry = visual.ry;
+            icon.visible = label.visible;
+            icon.overlayCovered = covered;
+        }
+    });
+}//endfunction
+
+function syncHtmlOverlayState() {
+    const details = gScene.get("techniquesDetails");
+    const covered = Boolean(details && details.visible);
+    syncSpillLabels();
+    syncResultPanelDecorations();
+    syncDetailsCoveredOverlays(covered);
+    syncDropAreaOverlays(covered);
+}//endfunction
+
 /**
  * Enter frame handler - called on every frame render
  */
 function enterFrameHandler() {
+    syncHtmlOverlayState();
+
     // Update countdown timer
     if (timerActive) {
         if (instructionsPanelExpanded) bringGuidanceToFront();
@@ -1828,7 +2000,7 @@ function enterFrameHandler() {
             showHideApplyTechniquesUI(false);
             
             // Clean up stepsPanel contents (drop areas, arrows)
-            dropAreas.forEach(area => fx.remFromRenderQ(area));
+            dropAreas.forEach(removeDropArea);
             arrows.forEach(arrow => fx.remFromRenderQ(arrow));
             dropAreas = [];
             arrows = [];

@@ -14,12 +14,39 @@ var fx = class {
 
 	static lastRenderTime = 0;
 
-	static clearListeners = null;
+	static clearListeners = null;	// set by regClickListener(); removes the canvas input listeners
 	// tweens works on rect data of {x, y, w, h, ox, oy, ow, oh} where ox, oy, ow, oh are generated backup original values
+
+	// Named texture atlases: {name: {image, width, height, regions: {region: {x, y, w, h}}}}.
+	// Projects may assign fx.textureAtlases; otherwise a global gTextureAtlases (data.js) is used.
+	static textureAtlases = null;
+
+	/**
+	 * Resolve {atlas, region} to {image, width, height, x, y, w, h} (source-image pixels).
+	 * Shared by the canvas renderer (addToRenderQ) and HtmlOverlay; throws on unknown/invalid regions.
+	 */
+	static resolveTexture(texture)
+	{
+		if (!texture || typeof texture.atlas !== "string" || typeof texture.region !== "string")
+			throw new Error("A texture requires atlas and region names");
+		const atlases = fx.textureAtlases || (typeof gTextureAtlases !== "undefined" ? gTextureAtlases : null);
+		const atlas = atlases && atlases[texture.atlas];
+		const region = atlas && atlas.regions && atlas.regions[texture.region];
+		if (!atlas || !region || typeof atlas.image !== "string" || !atlas.image || !Number.isFinite(atlas.width) || !Number.isFinite(atlas.height) ||
+			atlas.width <= 0 || atlas.height <= 0 ||
+			![region.x, region.y, region.w, region.h].every(Number.isFinite) ||
+			region.x < 0 || region.y < 0 || region.w <= 0 || region.h <= 0 ||
+			region.x + region.w > atlas.width || region.y + region.h > atlas.height)
+			throw new Error(`Invalid texture ${texture.atlas}/${texture.region}`);
+		return {image: atlas.image, width: atlas.width, height: atlas.height, ...region};
+	}
 
 	static clearAll()
 	{
-		if (fx.clearListeners!=null) fx.clearListeners();
+		if (fx.clearListeners!=null) {
+			fx.clearListeners();
+			fx.clearListeners = null;
+		}
 		fx.context2d = null;
 		fx.tweenQ = [];		
 		fx.renderQ = [];
@@ -61,6 +88,24 @@ var fx = class {
 				if (o.redraw!=null && typeof o.redraw == "function")
 				{
 					o.redraw();	// call step function if defined
+				}
+
+				// HTML items are drawn by HtmlOverlay (setup.js), never on the canvas.
+				// Only advance sprite frames here so the DOM background can show the current frame.
+				if (o.renderMode === "html")
+				{
+					if (o.frames != null) {
+						if (o.currentFrame == null) o.currentFrame = 0;
+						if (o.playSpeed == null) o.playSpeed = 1;
+						if (o.targetFrame != null) {
+							if (o.currentFrame < o.targetFrame) o.currentFrame = Math.min(o.targetFrame, o.currentFrame + o.playSpeed);
+							else if (o.currentFrame > o.targetFrame) o.currentFrame = Math.max(o.targetFrame, o.currentFrame - o.playSpeed);
+						}
+						if (o.autoplay && (o.currentFrame < o.frames - 1 || o.loop)) {
+							o.currentFrame = (o.currentFrame + o.playSpeed) % (o.frames + (o.emptyFrames || 0));
+						}
+					}
+					continue;
 				}
 
 				var doClip = o.clip!=null && o.clip.x!=null && o.clip.y!=null && o.clip.w!=null && o.clip.h!=null;
@@ -130,7 +175,7 @@ var fx = class {
 				if (o.video!=null && o.x!=null && o.y!=null && fx.videos[o.video].readyState>=2)
 				{
 					let vid = fx.videos[o.video];
-					if (o.autoplay && vid.paused) 
+					if (o.autoplay && vid.paused && !vid.ended)
 						vid.play();
 					else if (o.targetTime!=null && o.currentTime!=null) 
 					{
@@ -285,7 +330,7 @@ var fx = class {
 			for (var i=fx.renderQ.length-1; i>-1; i--)
 			{
 				var r = fx.renderQ[i];
-				if (r && r.visible!==false && fx.pointInRect(pos.x, pos.y, r))
+				if (r && r.renderMode !== "html" && r.visible!==false && fx.pointInRect(pos.x, pos.y, r))
 				{
 					if (typeof r.onDown === "function")
 						r.onDown({type:e.type, target:r, x:pos.x, y:pos.y});
@@ -313,7 +358,7 @@ var fx = class {
 			for (var i=fx.renderQ.length-1; i>-1; i--)
 			{
 				var r = fx.renderQ[i];
-				if (r && r.visible!==false && fx.pointInRect(pos.x, pos.y, r))
+				if (r && r.renderMode !== "html" && r.visible!==false && fx.pointInRect(pos.x, pos.y, r))
 				{
 					if (typeof r.onUp === "function")
 					{
@@ -348,7 +393,7 @@ var fx = class {
 			for (; i>-1; i--) 
 			{
 				var r = fx.renderQ[i];
-				if (r && r.visible!=false && fx.pointInRect(pos.x,pos.y,r))
+				if (r && r.renderMode !== "html" && r.visible!=false && fx.pointInRect(pos.x,pos.y,r))
 				{
 					if (r.onOver!=null && typeof r.onOver == "function")
 						r.onOver({type:e.type, target:r, x:pos.x, y:pos.y});	// every move should trigger onOver
@@ -512,6 +557,17 @@ var fx = class {
 	static addToRenderQ(rect,imgPath="",idx=-1)
 	{
 		if (rect==null) return;
+		// Atlas textures become a normal image + source rect (sx, sy, sw, sh) for drawImage
+		if (rect.texture != null)
+		{
+			if (rect.frames > 1) throw new Error("Texture regions cannot be combined with sprite frames");
+			const texture = fx.resolveTexture(rect.texture);
+			rect.image = texture.image;
+			rect.sx = texture.x;
+			rect.sy = texture.y;
+			rect.sw = texture.w;
+			rect.sh = texture.h;
+		}
 		if (rect.image!=null)
 		{
 			let url = rect.image;
